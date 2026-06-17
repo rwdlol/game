@@ -1,0 +1,1090 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alpine Jeep Driver - Fixed Three.js Sandbox</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #8fc8ff;
+      font-family: Arial, Helvetica, sans-serif;
+      user-select: none;
+    }
+
+    canvas { display: block; }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: linear-gradient(135deg, #09111f, #1d3557);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      font-weight: 800;
+      letter-spacing: 3px;
+      font-size: 20px;
+    }
+
+    #topHud {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-shadow: 0 4px 14px rgba(0,0,0,.55);
+      pointer-events: none;
+    }
+
+    #controls {
+      position: fixed;
+      left: 18px;
+      bottom: 18px;
+      width: 255px;
+      box-sizing: border-box;
+      padding: 15px 17px;
+      border-radius: 16px;
+      color: white;
+      background: linear-gradient(135deg, rgba(3,8,15,.76), rgba(20,32,46,.54));
+      border: 1px solid rgba(255,255,255,.17);
+      box-shadow: 0 18px 50px rgba(0,0,0,.32);
+      backdrop-filter: blur(8px);
+      font-size: 13px;
+      line-height: 1.75;
+      pointer-events: none;
+    }
+
+    #controls span {
+      color: #71ffe4;
+      font-weight: 800;
+    }
+
+    #speedBox {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      width: 150px;
+      height: 150px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 45%, rgba(25,35,42,.95), rgba(0,0,0,.78));
+      border: 3px solid rgba(255,255,255,.18);
+      box-shadow: 0 18px 50px rgba(0,0,0,.42), inset 0 0 25px rgba(116,255,226,.08);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      color: white;
+      pointer-events: none;
+    }
+
+    #speed {
+      font-size: 40px;
+      line-height: 40px;
+      font-weight: 900;
+      color: #63ffe3;
+      text-shadow: 0 0 18px rgba(99,255,227,.55);
+    }
+
+    #speedBox small {
+      margin-top: 8px;
+      font-size: 11px;
+      letter-spacing: 2px;
+      opacity: .75;
+    }
+
+    #gearBox {
+      position: fixed;
+      right: 61px;
+      bottom: 184px;
+      color: white;
+      background: rgba(0,0,0,.52);
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 12px;
+      padding: 8px 16px;
+      font-size: 13px;
+      font-weight: 900;
+      letter-spacing: 1px;
+      pointer-events: none;
+    }
+
+    #status {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%);
+      color: white;
+      background: rgba(0,0,0,.38);
+      border: 1px solid rgba(255,255,255,.14);
+      border-radius: 999px;
+      padding: 8px 18px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-shadow: 0 2px 8px rgba(0,0,0,.45);
+      pointer-events: none;
+    }
+
+    #vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at center, transparent 48%, rgba(0,0,0,.23) 100%);
+      mix-blend-mode: multiply;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">LOADING WORLD</div>
+  <div id="topHud">ALPINE OFFROAD SANDBOX</div>
+  <div id="controls">
+    <span>W</span> accelerate<br>
+    <span>S</span> brake / reverse<br>
+    <span>A / D</span> steer<br>
+    <span>Space</span> handbrake / drift<br>
+    <span>C</span> camera<br>
+    <span>R</span> reset vehicle
+  </div>
+  <div id="gearBox">GEAR N</div>
+  <div id="speedBox"><div id="speed">0</div><small>KM/H</small></div>
+  <div id="status">Road grip: normal</div>
+  <div id="vignette"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script>
+    /*
+      Fixed version:
+      - Vehicle scale is now realistic relative to the road and buildings.
+      - Vehicle front points to local -Z and movement also uses local -Z, so it drives forward correctly.
+      - Road, terrain, props, camera, and driving physics were rescaled together.
+      - Procedural materials and instancing are used to keep it playable.
+    */
+
+    let scene, camera, renderer, clock;
+    let jeep, terrainMesh;
+    let cameraMode = 0;
+
+    const ui = {
+      speed: document.getElementById("speed"),
+      gear: document.getElementById("gearBox"),
+      status: document.getElementById("status"),
+      loading: document.getElementById("loading")
+    };
+
+    const keys = {
+      w: false,
+      s: false,
+      a: false,
+      d: false,
+      space: false
+    };
+
+    const world = {
+      size: 720,
+      half: 360,
+      roadWidth: 12,
+      shoulderWidth: 18
+    };
+
+    const car = {
+      position: new THREE.Vector3(roadCenterX(0), 0, 0),
+      heading: 0,
+      speed: 0,
+      steer: 0,
+      maxForward: 42,        // meters per second style value
+      maxReverse: -15,
+      acceleration: 24,
+      brake: 38,
+      drag: 1.55,
+      rollingResistance: 2.2,
+      turnRate: 1.75,
+      wheelSpin: 0,
+      groundOffset: 1.05
+    };
+
+    const reusableVector = new THREE.Vector3();
+
+    init();
+    animate();
+
+    function init() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x9fcfff);
+      scene.fog = new THREE.FogExp2(0x9fcfff, 0.00215);
+
+      clock = new THREE.Clock();
+
+      camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 1700);
+      camera.position.set(0, 8, 18);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      document.body.appendChild(renderer.domElement);
+
+      createLights();
+      createSky();
+      createTerrain();
+      createRoadSystem();
+      createForest();
+      createRocks();
+      createVillage();
+      createRoadProps();
+      createJeep();
+      createClouds();
+      resetVehicle();
+      setupInput();
+
+      setTimeout(() => {
+        ui.loading.style.display = "none";
+      }, 350);
+    }
+
+    function createLights() {
+      const hemi = new THREE.HemisphereLight(0xdceeff, 0x425c38, 2.3);
+      scene.add(hemi);
+
+      const sun = new THREE.DirectionalLight(0xffedc4, 4.8);
+      sun.position.set(-170, 260, 130);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.left = -280;
+      sun.shadow.camera.right = 280;
+      sun.shadow.camera.top = 280;
+      sun.shadow.camera.bottom = -280;
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 650;
+      scene.add(sun);
+
+      const fill = new THREE.DirectionalLight(0x8bbcff, 0.8);
+      fill.position.set(120, 90, -160);
+      scene.add(fill);
+    }
+
+    function createSky() {
+      const skyGeo = new THREE.SphereGeometry(1100, 32, 16);
+      const skyMat = new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: {
+          topColor: { value: new THREE.Color(0x4f98ff) },
+          midColor: { value: new THREE.Color(0x9fd0ff) },
+          bottomColor: { value: new THREE.Color(0xf5fbff) }
+        },
+        vertexShader: `
+          varying vec3 vWorldPosition;
+          void main() {
+            vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+            vWorldPosition = worldPosition.xyz;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 topColor;
+          uniform vec3 midColor;
+          uniform vec3 bottomColor;
+          varying vec3 vWorldPosition;
+          void main() {
+            float h = normalize(vWorldPosition).y;
+            float t = clamp(h * 0.5 + 0.5, 0.0, 1.0);
+            vec3 color = mix(bottomColor, midColor, smoothstep(0.15, 0.55, t));
+            color = mix(color, topColor, smoothstep(0.55, 1.0, t));
+            gl_FragColor = vec4(color, 1.0);
+          }
+        `
+      });
+      scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+      const sunDisc = new THREE.Mesh(
+        new THREE.SphereGeometry(17, 28, 28),
+        new THREE.MeshBasicMaterial({ color: 0xffee9c })
+      );
+      sunDisc.position.set(-360, 310, -320);
+      scene.add(sunDisc);
+    }
+
+    function createTerrain() {
+      const groundTexture = makeGroundTexture();
+      groundTexture.wrapS = THREE.RepeatWrapping;
+      groundTexture.wrapT = THREE.RepeatWrapping;
+      groundTexture.repeat.set(30, 30);
+      groundTexture.colorSpace = THREE.SRGBColorSpace;
+
+      const geo = new THREE.PlaneGeometry(world.size, world.size, 190, 190);
+      geo.rotateX(-Math.PI / 2);
+
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        pos.setY(i, getTerrainHeight(x, z));
+      }
+
+      geo.computeVertexNormals();
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: groundTexture,
+        roughness: 0.96,
+        metalness: 0.0
+      });
+
+      terrainMesh = new THREE.Mesh(geo, mat);
+      terrainMesh.receiveShadow = true;
+      scene.add(terrainMesh);
+
+      createDistantMountains();
+    }
+
+    function createDistantMountains() {
+      const mountainMat = new THREE.MeshStandardMaterial({ color: 0x687568, roughness: 1 });
+      const snowMat = new THREE.MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.85 });
+
+      for (let i = 0; i < 24; i++) {
+        const angle = (i / 24) * Math.PI * 2 + randomRange(-0.08, 0.08);
+        const radius = randomRange(420, 570);
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        const h = randomRange(55, 110);
+        const r = randomRange(38, 75);
+
+        const mountain = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), mountainMat);
+        mountain.position.set(x, h * 0.45 - 10, z);
+        mountain.rotation.y = Math.random() * Math.PI;
+        mountain.castShadow = true;
+        mountain.receiveShadow = true;
+        scene.add(mountain);
+
+        const snow = new THREE.Mesh(new THREE.ConeGeometry(r * 0.35, h * 0.26, 7), snowMat);
+        snow.position.set(x, h * 0.78, z);
+        snow.rotation.y = mountain.rotation.y;
+        snow.castShadow = true;
+        scene.add(snow);
+      }
+    }
+
+    function createRoadSystem() {
+      const asphaltTexture = makeAsphaltTexture();
+      asphaltTexture.wrapS = THREE.RepeatWrapping;
+      asphaltTexture.wrapT = THREE.RepeatWrapping;
+      asphaltTexture.repeat.set(2, 60);
+      asphaltTexture.colorSpace = THREE.SRGBColorSpace;
+
+      const asphaltMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: asphaltTexture,
+        roughness: 0.88,
+        metalness: 0.0
+      });
+
+      const shoulderMat = new THREE.MeshStandardMaterial({
+        color: 0x7b6a4a,
+        roughness: 1.0
+      });
+
+      const lineMat = new THREE.MeshStandardMaterial({
+        color: 0xf7e7a3,
+        roughness: 0.55,
+        metalness: 0.0
+      });
+
+      const shoulder = buildRoadStrip(world.shoulderWidth, 0.025);
+      const shoulderMesh = new THREE.Mesh(shoulder, shoulderMat);
+      shoulderMesh.receiveShadow = true;
+      scene.add(shoulderMesh);
+
+      const road = buildRoadStrip(world.roadWidth, 0.07);
+      const roadMesh = new THREE.Mesh(road, asphaltMat);
+      roadMesh.receiveShadow = true;
+      scene.add(roadMesh);
+
+      // dashed center line
+      const zMin = -world.half + 24;
+      const zMax = world.half - 24;
+      for (let z = zMin; z < zMax; z += 18) {
+        const p1 = getRoadSample(z);
+        const p2 = getRoadSample(z + 8);
+        const dx = p2.x - p1.x;
+        const dz = p2.z - p1.z;
+        const len = Math.sqrt(dx * dx + dz * dz);
+        const yaw = Math.atan2(dx, dz);
+        const x = (p1.x + p2.x) * 0.5;
+        const zz = (p1.z + p2.z) * 0.5;
+        const y = getTerrainHeight(x, zz) + 0.13;
+
+        const dash = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.035, len), lineMat);
+        dash.position.set(x, y, zz);
+        dash.rotation.y = yaw;
+        dash.receiveShadow = true;
+        scene.add(dash);
+      }
+    }
+
+    function buildRoadStrip(width, yOffset) {
+      const segments = 260;
+      const verts = [];
+      const uvs = [];
+      const indices = [];
+      const zMin = -world.half + 8;
+      const zMax = world.half - 8;
+
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const z = zMin + (zMax - zMin) * t;
+        const p = getRoadSample(z);
+        const pNext = getRoadSample(z + 1.0);
+        const tangent = new THREE.Vector3(pNext.x - p.x, 0, pNext.z - p.z).normalize();
+        const normal = new THREE.Vector3(tangent.z, 0, -tangent.x);
+        const left = new THREE.Vector3(p.x, 0, p.z).addScaledVector(normal, width * 0.5);
+        const right = new THREE.Vector3(p.x, 0, p.z).addScaledVector(normal, -width * 0.5);
+
+        left.y = getTerrainHeight(left.x, left.z) + yOffset;
+        right.y = getTerrainHeight(right.x, right.z) + yOffset;
+
+        verts.push(left.x, left.y, left.z, right.x, right.y, right.z);
+        uvs.push(0, t * 55, 1, t * 55);
+
+        if (i < segments) {
+          const a = i * 2;
+          indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    function createForest() {
+      const trunkGeo = new THREE.CylinderGeometry(0.16, 0.22, 2.5, 7);
+      const leavesGeo = new THREE.ConeGeometry(1.05, 2.9, 8);
+      const leavesGeo2 = new THREE.ConeGeometry(0.78, 2.15, 8);
+
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4126, roughness: 0.95 });
+      const leavesMat = new THREE.MeshStandardMaterial({ color: 0x245d2a, roughness: 0.96 });
+      const leavesMat2 = new THREE.MeshStandardMaterial({ color: 0x1f7433, roughness: 0.96 });
+
+      const maxTrees = 620;
+      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, maxTrees);
+      const leaves1 = new THREE.InstancedMesh(leavesGeo, leavesMat, maxTrees);
+      const leaves2 = new THREE.InstancedMesh(leavesGeo2, leavesMat2, maxTrees);
+      trunks.castShadow = true;
+      leaves1.castShadow = true;
+      leaves2.castShadow = true;
+      trunks.receiveShadow = true;
+
+      const dummy = new THREE.Object3D();
+      let count = 0;
+
+      for (let i = 0; i < maxTrees * 2 && count < maxTrees; i++) {
+        const x = randomRange(-world.half + 20, world.half - 20);
+        const z = randomRange(-world.half + 20, world.half - 20);
+        const dRoad = distanceToRoad(x, z);
+        const dCenter = Math.sqrt(x * x + z * z);
+
+        if (dRoad < 18 || dCenter > world.half * 1.25) continue;
+
+        const scale = randomRange(0.75, 1.35);
+        const y = getTerrainHeight(x, z);
+        const rot = randomRange(0, Math.PI * 2);
+
+        dummy.position.set(x, y + 1.25 * scale, z);
+        dummy.rotation.set(0, rot, 0);
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(count, dummy.matrix);
+
+        dummy.position.set(x, y + 3.1 * scale, z);
+        dummy.rotation.set(0, rot, 0);
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        leaves1.setMatrixAt(count, dummy.matrix);
+
+        dummy.position.set(x, y + 4.2 * scale, z);
+        dummy.rotation.set(0, rot + 0.2, 0);
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        leaves2.setMatrixAt(count, dummy.matrix);
+
+        count++;
+      }
+
+      trunks.count = count;
+      leaves1.count = count;
+      leaves2.count = count;
+      scene.add(trunks, leaves1, leaves2);
+    }
+
+    function createRocks() {
+      const maxRocks = 180;
+      const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0x73766e, roughness: 1 });
+      const rocks = new THREE.InstancedMesh(rockGeo, rockMat, maxRocks);
+      rocks.castShadow = true;
+      rocks.receiveShadow = true;
+
+      const dummy = new THREE.Object3D();
+      let count = 0;
+      for (let i = 0; i < maxRocks * 2 && count < maxRocks; i++) {
+        const x = randomRange(-world.half + 20, world.half - 20);
+        const z = randomRange(-world.half + 20, world.half - 20);
+        if (distanceToRoad(x, z) < 15) continue;
+
+        const s = randomRange(0.45, 1.9);
+        dummy.position.set(x, getTerrainHeight(x, z) + s * 0.45, z);
+        dummy.rotation.set(randomRange(0, Math.PI), randomRange(0, Math.PI), randomRange(0, Math.PI));
+        dummy.scale.set(s * randomRange(0.8, 1.6), s * randomRange(0.35, 0.8), s * randomRange(0.8, 1.5));
+        dummy.updateMatrix();
+        rocks.setMatrixAt(count, dummy.matrix);
+        count++;
+      }
+
+      rocks.count = count;
+      scene.add(rocks);
+    }
+
+    function createVillage() {
+      const wallMats = [
+        new THREE.MeshStandardMaterial({ color: 0xb99a72, roughness: 0.9 }),
+        new THREE.MeshStandardMaterial({ color: 0xc2b093, roughness: 0.9 }),
+        new THREE.MeshStandardMaterial({ color: 0x9e8262, roughness: 0.9 })
+      ];
+      const roofMat = new THREE.MeshStandardMaterial({ color: 0x573526, roughness: 0.84 });
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0x9fd6ff,
+        roughness: 0.12,
+        metalness: 0.05,
+        emissive: 0x153245,
+        emissiveIntensity: 0.25
+      });
+
+      const locations = [
+        { z: -245, side: -1 }, { z: -214, side: -1 }, { z: -186, side: 1 },
+        { z: 110, side: 1 }, { z: 142, side: 1 }, { z: 178, side: -1 },
+        { z: 258, side: -1 }
+      ];
+
+      for (let i = 0; i < locations.length; i++) {
+        const item = locations[i];
+        const baseX = roadCenterX(item.z) + item.side * randomRange(28, 44);
+        const baseZ = item.z + randomRange(-7, 7);
+        const y = getTerrainHeight(baseX, baseZ);
+        const house = new THREE.Group();
+
+        const width = randomRange(8, 12);
+        const depth = randomRange(7, 11);
+        const height = randomRange(5, 8);
+
+        const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMats[i % wallMats.length]);
+        body.position.y = height * 0.5;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        house.add(body);
+
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.74, 3.6, 4), roofMat);
+        roof.position.y = height + 1.8;
+        roof.rotation.y = Math.PI / 4;
+        roof.castShadow = true;
+        house.add(roof);
+
+        const door = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.5, 0.16), new THREE.MeshStandardMaterial({ color: 0x362018, roughness: 0.85 }));
+        door.position.set(0, 1.25, -depth * 0.5 - 0.09);
+        house.add(door);
+
+        for (const wx of [-width * 0.28, width * 0.28]) {
+          const win = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.35, 0.12), glassMat);
+          win.position.set(wx, height * 0.55, -depth * 0.5 - 0.1);
+          house.add(win);
+        }
+
+        house.position.set(baseX, y, baseZ);
+        house.rotation.y = item.side > 0 ? -0.55 : 0.55;
+        scene.add(house);
+      }
+    }
+
+    function createRoadProps() {
+      const postMat = new THREE.MeshStandardMaterial({ color: 0x303030, roughness: 0.72 });
+      const signMat = new THREE.MeshStandardMaterial({ color: 0xffce38, roughness: 0.42 });
+      const guardMat = new THREE.MeshStandardMaterial({ color: 0xb8b8b2, roughness: 0.45, metalness: 0.35 });
+
+      for (let z = -310; z <= 310; z += 68) {
+        const side = z % 136 === 0 ? 1 : -1;
+        const center = getRoadSample(z);
+        const p2 = getRoadSample(z + 1);
+        const tangent = new THREE.Vector3(p2.x - center.x, 0, p2.z - center.z).normalize();
+        const normal = new THREE.Vector3(tangent.z, 0, -tangent.x).multiplyScalar(side);
+        const x = center.x + normal.x * 10.2;
+        const zz = center.z + normal.z * 10.2;
+        const y = getTerrainHeight(x, zz);
+
+        const sign = new THREE.Group();
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.6, 8), postMat);
+        post.position.y = 1.3;
+        post.castShadow = true;
+        sign.add(post);
+
+        const board = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.15, 0.08), signMat);
+        board.position.y = 2.55;
+        board.castShadow = true;
+        sign.add(board);
+
+        sign.position.set(x, y, zz);
+        sign.rotation.y = Math.atan2(normal.x, normal.z) + Math.PI;
+        scene.add(sign);
+      }
+
+      // A few guard rails near sharper bends
+      for (let z = -260; z <= 260; z += 40) {
+        if (Math.abs(Math.sin(z * 0.025)) < 0.65) continue;
+        for (const side of [-1, 1]) {
+          const center = getRoadSample(z);
+          const p2 = getRoadSample(z + 1);
+          const tangent = new THREE.Vector3(p2.x - center.x, 0, p2.z - center.z).normalize();
+          const normal = new THREE.Vector3(tangent.z, 0, -tangent.x).multiplyScalar(side);
+          const x = center.x + normal.x * 8.4;
+          const zz = center.z + normal.z * 8.4;
+          const y = getTerrainHeight(x, zz) + 0.75;
+          const yaw = Math.atan2(tangent.x, tangent.z);
+
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 12), guardMat);
+          rail.position.set(x, y, zz);
+          rail.rotation.y = yaw;
+          rail.castShadow = true;
+          scene.add(rail);
+        }
+      }
+    }
+
+    function createClouds() {
+      const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false });
+      for (let i = 0; i < 18; i++) {
+        const cloud = new THREE.Group();
+        const blobs = 3 + Math.floor(Math.random() * 4);
+        for (let b = 0; b < blobs; b++) {
+          const mesh = new THREE.Mesh(new THREE.SphereGeometry(randomRange(5, 12), 16, 8), cloudMat);
+          mesh.position.set(randomRange(-12, 12), randomRange(-1.5, 1.5), randomRange(-4, 4));
+          mesh.scale.y = randomRange(0.28, 0.48);
+          cloud.add(mesh);
+        }
+        cloud.position.set(randomRange(-430, 430), randomRange(135, 190), randomRange(-430, 430));
+        scene.add(cloud);
+      }
+    }
+
+    function createJeep() {
+      jeep = new THREE.Group();
+      jeep.userData.wheels = [];
+      jeep.userData.brakeLights = [];
+      jeep.userData.headLights = [];
+
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0x245b35, roughness: 0.42, metalness: 0.16 });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x101215, roughness: 0.68, metalness: 0.18 });
+      const tireMat = new THREE.MeshStandardMaterial({ color: 0x090909, roughness: 0.82, metalness: 0.05 });
+      const rimMat = new THREE.MeshStandardMaterial({ color: 0xb7bdc2, roughness: 0.32, metalness: 0.75 });
+      const glassMat = new THREE.MeshStandardMaterial({ color: 0x8ed4ff, roughness: 0.08, metalness: 0.08, transparent: true, opacity: 0.52 });
+      const lightMat = new THREE.MeshStandardMaterial({ color: 0xfff5d7, emissive: 0xffe2a2, emissiveIntensity: 1.7 });
+      const brakeMat = new THREE.MeshStandardMaterial({ color: 0xaa1111, emissive: 0xff0000, emissiveIntensity: 0.5 });
+
+      function addBox(name, size, pos, mat, cast = true) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
+        mesh.name = name;
+        mesh.position.set(pos[0], pos[1], pos[2]);
+        mesh.castShadow = cast;
+        mesh.receiveShadow = true;
+        jeep.add(mesh);
+        return mesh;
+      }
+
+      // Corrected realistic scale. Vehicle length is about 5.6 units, road width is 12 units.
+      addBox("lower body", [3.7, 0.82, 5.6], [0, 0.92, 0], bodyMat);
+      addBox("hood", [3.45, 0.58, 2.0], [0, 1.32, -1.55], bodyMat);
+      addBox("rear cargo", [3.45, 0.62, 1.7], [0, 1.3, 1.65], bodyMat);
+      addBox("cabin", [2.85, 1.45, 1.85], [0, 2.05, 0.25], bodyMat);
+      addBox("front bumper", [4.05, 0.28, 0.28], [0, 0.78, -2.95], darkMat);
+      addBox("rear bumper", [4.05, 0.28, 0.28], [0, 0.78, 2.95], darkMat);
+      addBox("windshield", [2.45, 0.95, 0.08], [0, 2.14, -0.78], glassMat, false).rotation.x = -0.18;
+      addBox("side window L", [0.08, 0.82, 1.0], [-1.46, 2.16, 0.25], glassMat, false);
+      addBox("side window R", [0.08, 0.82, 1.0], [1.46, 2.16, 0.25], glassMat, false);
+
+      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.32, 24), tireMat);
+      spare.rotation.z = Math.PI / 2;
+      spare.position.set(0, 1.45, 3.04);
+      spare.castShadow = true;
+      jeep.add(spare);
+
+      for (const x of [-1.08, 1.08]) {
+        const lamp = addBox("headlight", [0.52, 0.34, 0.08], [x, 1.24, -2.86], lightMat, false);
+        jeep.userData.headLights.push(lamp);
+
+        const spot = new THREE.SpotLight(0xfff1c7, 2.5, 45, 0.42, 0.35, 1.1);
+        spot.position.set(x, 1.18, -2.95);
+        spot.target.position.set(x, 0.75, -18);
+        jeep.add(spot);
+        jeep.add(spot.target);
+      }
+
+      for (const x of [-1.18, 1.18]) {
+        const brake = addBox("brake light", [0.48, 0.34, 0.08], [x, 1.2, 2.86], brakeMat, false);
+        jeep.userData.brakeLights.push(brake);
+      }
+
+      const wheelGeo = new THREE.CylinderGeometry(0.58, 0.58, 0.45, 28);
+      const rimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.49, 18);
+      const wheelPositions = [
+        [-2.0, 0.62, -1.85, true],
+        [ 2.0, 0.62, -1.85, true],
+        [-2.0, 0.62,  1.85, false],
+        [ 2.0, 0.62,  1.85, false]
+      ];
+
+      for (const [x, y, z, front] of wheelPositions) {
+        const wheelGroup = new THREE.Group();
+        wheelGroup.position.set(x, y, z);
+        wheelGroup.userData.front = front;
+
+        const tire = new THREE.Mesh(wheelGeo, tireMat);
+        tire.rotation.z = Math.PI / 2;
+        tire.castShadow = true;
+        wheelGroup.add(tire);
+
+        const rim = new THREE.Mesh(rimGeo, rimMat);
+        rim.rotation.z = Math.PI / 2;
+        rim.castShadow = true;
+        wheelGroup.add(rim);
+
+        jeep.userData.wheels.push(wheelGroup);
+        jeep.add(wheelGroup);
+      }
+
+      // Small shadow blob under vehicle to ground it visually.
+      const shadowBlob = new THREE.Mesh(
+        new THREE.CircleGeometry(2.8, 32),
+        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18, depthWrite: false })
+      );
+      shadowBlob.rotation.x = -Math.PI / 2;
+      shadowBlob.position.y = 0.025;
+      jeep.add(shadowBlob);
+
+      scene.add(jeep);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.033);
+      updateVehicle(dt);
+      updateCamera(dt);
+      updateHud();
+      renderer.render(scene, camera);
+    }
+
+    function updateVehicle(dt) {
+      const accelInput = keys.w ? 1 : 0;
+      const brakeInput = keys.s ? 1 : 0;
+      const steerInput = (keys.a ? 1 : 0) + (keys.d ? -1 : 0);
+      const handbrake = keys.space;
+
+      const roadDistance = distanceToRoad(car.position.x, car.position.z);
+      const offroad = roadDistance > world.roadWidth * 0.65;
+      const offroadGrip = offroad ? 0.58 : 1.0;
+      const maxForward = car.maxForward * (offroad ? 0.62 : 1.0);
+
+      if (accelInput) {
+        car.speed += car.acceleration * offroadGrip * dt;
+      }
+
+      if (brakeInput) {
+        if (car.speed > 1.2) {
+          car.speed -= car.brake * dt;
+        } else {
+          car.speed -= car.acceleration * 0.58 * dt;
+        }
+      }
+
+      const dragForce = car.drag * car.speed * Math.abs(car.speed) * 0.018;
+      car.speed -= dragForce * dt;
+
+      if (!accelInput && !brakeInput) {
+        const resistance = car.rollingResistance * dt;
+        if (Math.abs(car.speed) <= resistance) car.speed = 0;
+        else car.speed -= Math.sign(car.speed) * resistance;
+      }
+
+      if (handbrake) {
+        car.speed *= Math.pow(0.35, dt);
+      }
+
+      car.speed = clamp(car.speed, car.maxReverse, maxForward);
+
+      const speed01 = clamp(Math.abs(car.speed) / car.maxForward, 0, 1);
+      const targetSteer = steerInput * (handbrake ? 1.2 : 1.0);
+      car.steer += (targetSteer - car.steer) * (1 - Math.pow(0.001, dt));
+
+      if (Math.abs(car.speed) > 0.25) {
+        const reverseFactor = car.speed >= 0 ? 1 : -1;
+        const steerPower = (0.35 + speed01 * 0.65) * offroadGrip;
+        car.heading += car.steer * car.turnRate * steerPower * reverseFactor * dt;
+      }
+
+      // Vehicle front is local -Z. This forward vector matches the visible jeep front.
+      const forward = reusableVector.set(-Math.sin(car.heading), 0, -Math.cos(car.heading));
+      car.position.addScaledVector(forward, car.speed * dt);
+
+      car.position.x = clamp(car.position.x, -world.half + 8, world.half - 8);
+      car.position.z = clamp(car.position.z, -world.half + 8, world.half - 8);
+
+      const groundY = getTerrainHeight(car.position.x, car.position.z);
+      const desiredY = groundY + car.groundOffset;
+      car.position.y += (desiredY - car.position.y) * (1 - Math.pow(0.00001, dt));
+
+      const bodyRoll = -car.steer * speed01 * 0.13;
+      const bodyPitch = clamp(car.speed / car.maxForward, -0.35, 1) * -0.035;
+      const terrainShake = offroad ? Math.sin(performance.now() * 0.018) * 0.025 * speed01 : 0;
+
+      jeep.position.copy(car.position);
+      jeep.rotation.y = car.heading;
+      jeep.rotation.z = bodyRoll;
+      jeep.rotation.x = bodyPitch + terrainShake;
+
+      car.wheelSpin += car.speed * dt * 1.9;
+      for (const wheel of jeep.userData.wheels) {
+        wheel.children[0].rotation.x = car.wheelSpin;
+        wheel.children[1].rotation.x = car.wheelSpin;
+        if (wheel.userData.front) {
+          wheel.rotation.y = -car.steer * 0.46;
+        }
+      }
+
+      const braking = brakeInput && car.speed > 1.0;
+      for (const light of jeep.userData.brakeLights) {
+        light.material.emissiveIntensity = braking ? 2.2 : 0.5;
+      }
+    }
+
+    function updateCamera(dt) {
+      const speed01 = clamp(Math.abs(car.speed) / car.maxForward, 0, 1);
+      let distance = 10.5;
+      let height = 4.2;
+      let lookHeight = 1.45;
+
+      if (cameraMode === 1) {
+        distance = 5.9;
+        height = 2.7;
+        lookHeight = 1.35;
+      } else if (cameraMode === 2) {
+        distance = 17.5;
+        height = 10.5;
+        lookHeight = 1.6;
+      }
+
+      const forward = new THREE.Vector3(-Math.sin(car.heading), 0, -Math.cos(car.heading));
+      const behind = forward.clone().multiplyScalar(-1);
+
+      const desired = car.position.clone()
+        .addScaledVector(behind, distance + speed01 * 2.2)
+        .add(new THREE.Vector3(0, height + speed01 * 0.6, 0));
+
+      if (speed01 > 0.55) {
+        desired.x += (Math.random() - 0.5) * 0.06 * speed01;
+        desired.y += (Math.random() - 0.5) * 0.04 * speed01;
+      }
+
+      camera.position.lerp(desired, 1 - Math.pow(0.0008, dt));
+      const target = car.position.clone().addScaledVector(forward, 2.2).add(new THREE.Vector3(0, lookHeight, 0));
+      camera.lookAt(target);
+    }
+
+    function updateHud() {
+      const kmh = Math.round(Math.abs(car.speed) * 3.6);
+      ui.speed.textContent = kmh;
+      ui.gear.textContent = car.speed > 0.7 ? "GEAR D" : car.speed < -0.7 ? "GEAR R" : "GEAR N";
+      const offroad = distanceToRoad(car.position.x, car.position.z) > world.roadWidth * 0.65;
+      ui.status.textContent = offroad ? "Road grip: off-road" : "Road grip: normal";
+    }
+
+    function resetVehicle() {
+      const z = 285;
+      car.position.set(roadCenterX(z), getTerrainHeight(roadCenterX(z), z) + car.groundOffset, z);
+      car.heading = 0;
+      car.speed = 0;
+      car.steer = 0;
+      car.wheelSpin = 0;
+      if (jeep) {
+        jeep.position.copy(car.position);
+        jeep.rotation.set(0, car.heading, 0);
+      }
+    }
+
+    function setupInput() {
+      window.addEventListener("resize", onResize);
+
+      window.addEventListener("keydown", (e) => {
+        const k = e.key.toLowerCase();
+        if (k === "w" || k === "arrowup") keys.w = true;
+        if (k === "s" || k === "arrowdown") keys.s = true;
+        if (k === "a" || k === "arrowleft") keys.a = true;
+        if (k === "d" || k === "arrowright") keys.d = true;
+        if (k === " ") {
+          keys.space = true;
+          e.preventDefault();
+        }
+        if (k === "c") cameraMode = (cameraMode + 1) % 3;
+        if (k === "r") resetVehicle();
+      });
+
+      window.addEventListener("keyup", (e) => {
+        const k = e.key.toLowerCase();
+        if (k === "w" || k === "arrowup") keys.w = false;
+        if (k === "s" || k === "arrowdown") keys.s = false;
+        if (k === "a" || k === "arrowleft") keys.a = false;
+        if (k === "d" || k === "arrowright") keys.d = false;
+        if (k === " ") keys.space = false;
+      });
+    }
+
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // =========================================================
+    // WORLD MATH
+    // =========================================================
+
+    function roadCenterX(z) {
+      return Math.sin(z * 0.014) * 34 + Math.sin(z * 0.031 + 1.4) * 9;
+    }
+
+    function getRoadSample(z) {
+      return { x: roadCenterX(z), z };
+    }
+
+    function distanceToRoad(x, z) {
+      return Math.abs(x - roadCenterX(z));
+    }
+
+    function getTerrainHeight(x, z) {
+      const dRoad = distanceToRoad(x, z);
+      const dCenter = Math.sqrt(x * x + z * z);
+      let h = 0;
+
+      h += noise2D(x * 0.017, z * 0.017) * 4.2;
+      h += noise2D(x * 0.043 + 10, z * 0.043 - 20) * 1.35;
+      h += smoothstep(155, 380, dCenter) * noise2D(x * 0.011 - 80, z * 0.011 + 50) * 18;
+
+      // Flatten the road and shoulder area so the vehicle does not bounce badly.
+      const flatten = 1 - smoothstep(world.roadWidth * 0.45, world.roadWidth * 1.65, dRoad);
+      h *= 1 - flatten * 0.94;
+
+      // Slight road crown.
+      if (dRoad < world.roadWidth * 0.5) {
+        h += (1 - dRoad / (world.roadWidth * 0.5)) * 0.08;
+      }
+
+      return h;
+    }
+
+    function noise2D(x, y) {
+      return (
+        Math.sin(x * 1.7 + y * 0.9) * 0.48 +
+        Math.sin(x * 2.4 - y * 1.6) * 0.28 +
+        Math.sin(x * 4.8 + y * 2.2) * 0.16 +
+        Math.sin(x * 8.1 - y * 5.4) * 0.08
+      );
+    }
+
+    function smoothstep(edge0, edge1, x) {
+      const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function randomRange(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    // =========================================================
+    // PROCEDURAL TEXTURES
+    // =========================================================
+
+    function makeGroundTexture() {
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext("2d");
+
+      ctx.fillStyle = "#5d8c3d";
+      ctx.fillRect(0, 0, 256, 256);
+
+      for (let i = 0; i < 5500; i++) {
+        const x = Math.random() * 256;
+        const y = Math.random() * 256;
+        const shade = Math.floor(randomRange(-22, 28));
+        const g = clamp(124 + shade, 70, 170);
+        const r = clamp(82 + shade * 0.5, 45, 130);
+        const b = clamp(52 + shade * 0.25, 30, 100);
+        ctx.fillStyle = `rgba(${r},${g},${b},${randomRange(0.22, 0.7)})`;
+        ctx.fillRect(x, y, randomRange(1, 3), randomRange(1, 3));
+      }
+
+      for (let i = 0; i < 180; i++) {
+        ctx.strokeStyle = `rgba(35,70,30,${randomRange(0.06, 0.18)})`;
+        ctx.beginPath();
+        ctx.moveTo(Math.random() * 256, Math.random() * 256);
+        ctx.lineTo(Math.random() * 256, Math.random() * 256);
+        ctx.stroke();
+      }
+
+      return new THREE.CanvasTexture(canvas);
+    }
+
+    function makeAsphaltTexture() {
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext("2d");
+
+      ctx.fillStyle = "#2a2d2f";
+      ctx.fillRect(0, 0, 256, 256);
+
+      for (let i = 0; i < 7500; i++) {
+        const v = Math.floor(randomRange(28, 74));
+        ctx.fillStyle = `rgba(${v},${v},${v},${randomRange(0.18, 0.65)})`;
+        ctx.fillRect(Math.random() * 256, Math.random() * 256, 1, 1);
+      }
+
+      for (let i = 0; i < 22; i++) {
+        ctx.strokeStyle = `rgba(0,0,0,${randomRange(0.08, 0.18)})`;
+        ctx.lineWidth = randomRange(0.5, 1.5);
+        ctx.beginPath();
+        const y = Math.random() * 256;
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(80, y + randomRange(-14, 14), 180, y + randomRange(-14, 14), 256, y + randomRange(-8, 8));
+        ctx.stroke();
+      }
+
+      return new THREE.CanvasTexture(canvas);
+    }
+  </script>
+</body>
+</html>

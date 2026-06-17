@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Falcon Flight Simulator</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background-color: #87ceeb;
+        font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+        user-select: none;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #ui {
+        position: absolute;
+        top: 20px;
+        left: 20px;
+        color: #ffffff;
+        text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.8);
+        pointer-events: none;
+      }
+      h1 {
+        margin: 0 0 5px 0;
+        font-size: 24px;
+        letter-spacing: 1px;
+      }
+      .stats {
+        font-size: 16px;
+        margin-bottom: 5px;
+      }
+      #instructions {
+        position: absolute;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        padding: 15px 25px;
+        border-radius: 8px;
+        pointer-events: none;
+        text-align: center;
+        font-size: 14px;
+        line-box: 1.5;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .key {
+        background: #eee;
+        color: #333;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-weight: bold;
+        font-family: monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="ui">
+      <h1 id="state-display">Status: Grounded</h1>
+      <div class="stats" id="speed-display">Speed: 0 km/h</div>
+      <div class="stats" id="alt-display">Altitude: 0 m</div>
+    </div>
+
+    <div id="instructions">
+      <strong>Falcon Flight Controls</strong><br />
+      Press <span class="key">Spacebar</span> to flap wings & launch into the
+      air.<br />
+      Use <span class="key">W</span> / <span class="key">S</span> to Pitch Down
+      / Pitch Up | <span class="key">A</span> / <span class="key">D</span> to
+      Roll & Turn.<br />
+      Hold <span class="key">Shift</span> to Glide & brake. Land gently on the
+      ground to rest.
+    </div>
+
+    <!-- Three.js Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+      // --- Game Config & State ---
+      const WORLD_SIZE = 512;
+      const STATE = {
+        isGrounded: true,
+        position: new THREE.Vector3(0, 0, 0),
+        velocity: new THREE.Vector3(0, 0, 0),
+        rotation: new THREE.Euler(0, 0, 0, "YXZ"), // Yaw, Pitch, Roll sequence
+        speed: 0,
+        targetPitch: 0,
+        targetRoll: 0,
+        wingFlapTime: 0,
+        flapPhase: 0,
+      };
+
+      const PHYSICS = {
+        gravity: 9.8,
+        maxSpeed: 45,
+        glideSpeed: 12,
+        flapForce: 15,
+        pitchRate: 1.8,
+        rollRate: 2.2,
+        drag: 0.98,
+        liftCoefficient: 0.15,
+      };
+
+      // Keyboard states
+      const keys = {};
+
+      // --- Setup Scene, Camera, Renderer ---
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x87ceeb);
+      scene.fog = new THREE.FogExp2(0x87ceeb, 0.0035);
+
+      const camera = new THREE.PerspectiveCamera(
+        60,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        2000,
+      );
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.appendChild(renderer.domElement);
+
+      // --- Lighting ---
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+      scene.add(ambientLight);
+
+      const sunLight = new THREE.DirectionalLight(0xfff8e7, 1.2);
+      sunLight.position.set(150, 400, 100);
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.width = 2048;
+      sunLight.shadow.mapSize.height = 2048;
+      sunLight.shadow.camera.near = 0.5;
+      sunLight.shadow.camera.far = 1000;
+      const d = 300;
+      sunLight.shadow.camera.left = -d;
+      sunLight.shadow.camera.right = d;
+      sunLight.shadow.camera.top = d;
+      sunLight.shadow.camera.bottom = -d;
+      scene.add(sunLight);
+
+      // --- Terrain Generation ---
+      // Simple deterministic noise function for terrain heights
+      function getTerrainHeight(x, z) {
+        let y = Math.sin(x * 0.003) * Math.cos(z * 0.003) * 80;
+        y += Math.sin(x * 0.01) * Math.sin(z * 0.01) * 20;
+        y += Math.cos(x * 0.03) * Math.sin(z * 0.03) * 5;
+        return Math.max(y, -10); // Don't let landscape drop below basic base
+      }
+
+      const terrainGeo = new THREE.PlaneGeometry(
+        WORLD_SIZE,
+        WORLD_SIZE,
+        120,
+        120,
+      );
+      terrainGeo.rotateX(-Math.PI / 2);
+
+      // Displace vertices to create hills and valleys
+      const posAttr = terrainGeo.attributes.position;
+      const colorAttr = [];
+      const color = new THREE.Color();
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const vy = getTerrainHeight(vx, vz);
+        posAttr.setY(i, vy);
+
+        // Dynamic color based on elevation
+        if (vy < 5) {
+          color.setHex(0x3b7a57); // Lush grass
+        } else if (vy < 40) {
+          color.setHex(0x556b2f); // Forest olive
+        } else if (vy < 75) {
+          color.setHex(0x8b8c89); // Grey rock
+        } else {
+          color.setHex(0xffffff); // Snowy peak
+        }
+        colorAttr.push(color.r, color.g, color.b);
+      }
+      terrainGeo.setAttribute(
+        "color",
+        new THREE.Float32BufferAttribute(colorAttr, 3),
+      );
+      terrainGeo.computeVertexNormals();
+
+      const terrainMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.9,
+        metalness: 0.05,
+      });
+      const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+      terrain.receiveShadow = true;
+      scene.add(terrain);
+
+      // --- Environment Props (Trees) ---
+      const treeGroup = new THREE.Group();
+      const trunkGeo = new THREE.CylinderGeometry(0.5, 1, 8, 5);
+      const leavesGeo = new THREE.ConeGeometry(5, 12, 5);
+      const trunkMat = new THREE.MeshStandardMaterial({
+        color: 0x5c4033,
+        roughness: 0.9,
+      });
+      const leavesMat = new THREE.MeshStandardMaterial({
+        color: 0x2e8b57,
+        roughness: 0.8,
+      });
+
+      // Distribute trees relative to center
+      for (let i = 0; i < 20; i++) {
+        const tx = (Math.random() - 0.5) * (WORLD_SIZE - 200);
+        const tz = (Math.random() - 0.5) * (WORLD_SIZE - 200);
+        const ty = getTerrainHeight(tx, tz);
+
+        if (ty > 0 && ty < 10) {
+          // Keep trees on valleys and gentle hills
+          const singleTree = new THREE.Group();
+          const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+          trunk.position.y = 2;
+          trunk.castShadow = true;
+
+          const leaves = new THREE.Mesh(leavesGeo, leavesMat);
+          leaves.position.y = 11;
+          leaves.castShadow = true;
+
+          singleTree.add(trunk, leaves);
+          singleTree.position.set(tx, ty, tz);
+
+          const scale = 0.6 + Math.random() * 0.8;
+          singleTree.scale.set(scale, scale, scale);
+          treeGroup.add(singleTree);
+        }
+      }
+      scene.add(treeGroup);
+
+      // --- Procedural Falcon Model Construction ---
+      const bird = new THREE.Group();
+      scene.add(bird);
+
+      // Materials
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0x4b382a,
+        roughness: 0.7,
+      }); // Falcon Brown
+      const bellyMat = new THREE.MeshStandardMaterial({
+        color: 0xece9e6,
+        roughness: 0.7,
+      }); // Cream belly
+      const beakMat = new THREE.MeshStandardMaterial({
+        color: 0xe6a100,
+        roughness: 0.5,
+      }); // Golden beak
+      const wingMat = new THREE.MeshStandardMaterial({
+        color: 0x3a2a1e,
+        roughness: 0.8,
+      }); // Darker wings
+
+      // Torso
+      const bodyGeo = new THREE.SphereGeometry(1.2, 16, 16);
+      bodyGeo.scale(1, 1, 2.2); // Elongate along Z axis
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.castShadow = true;
+      bird.add(body);
+
+      // Belly Patch
+      const bellyGeo = new THREE.SphereGeometry(1.1, 16, 16);
+      bellyGeo.scale(0.9, 0.7, 1.6);
+      const belly = new THREE.Mesh(bellyGeo, bellyMat);
+      belly.position.set(0, -0.4, 0.2);
+      bird.add(belly);
+
+      // Head
+      const headGeo = new THREE.SphereGeometry(0.8, 12, 12);
+      const head = new THREE.Mesh(headGeo, bodyMat);
+      head.position.set(0, 0.8, 1.8);
+      head.castShadow = true;
+      bird.add(head);
+
+      // Beak
+      const beakGeo = new THREE.ConeGeometry(0.3, 0.8, 4);
+      beakGeo.rotateX(Math.PI / 1.7);
+      const beak = new THREE.Mesh(beakGeo, beakMat);
+      beak.position.set(0, 0.7, 2.5);
+      bird.add(beak);
+
+      // Tail
+      const tailGeo = new THREE.BoxGeometry(1.4, 0.1, 3);
+      tailGeo.translate(0, 0, -1.2); // Set pivot near attachment point
+      const tail = new THREE.Mesh(tailGeo, wingMat);
+      tail.position.set(0, -0.2, -1.8);
+      tail.rotation.x = -Math.PI / 15;
+      tail.castShadow = true;
+      bird.add(tail);
+
+      // Left Wing Hierarchy (Shoulder -> Forewing)
+      const leftShoulder = new THREE.Group();
+      leftShoulder.position.set(-1.0, 0.4, 0.4);
+      bird.add(leftShoulder);
+
+      const leftForewingGeo = new THREE.BoxGeometry(3.2, 0.12, 1.5);
+      leftForewingGeo.translate(-1.6, 0, 0); // pivot offset
+      const leftForewing = new THREE.Mesh(leftForewingGeo, wingMat);
+      leftForewing.castShadow = true;
+      leftShoulder.add(leftForewing);
+
+      const leftTip = new THREE.Group();
+      leftTip.position.set(-3.2, 0, 0);
+      leftShoulder.add(leftTip);
+
+      const leftTipGeo = new THREE.BoxGeometry(3.0, 0.08, 1.1);
+      leftTipGeo.translate(-1.5, 0, -0.15);
+      const leftTipMesh = new THREE.Mesh(leftTipGeo, wingMat);
+      leftTipMesh.castShadow = true;
+      leftTip.add(leftTipMesh);
+
+      // Right Wing Hierarchy (Shoulder -> Forewing)
+      const rightShoulder = new THREE.Group();
+      rightShoulder.position.set(1.0, 0.4, 0.4);
+      bird.add(rightShoulder);
+
+      const rightForewingGeo = new THREE.BoxGeometry(3.2, 0.12, 1.5);
+      rightForewingGeo.translate(1.6, 0, 0); // pivot offset
+      const rightForewing = new THREE.Mesh(rightForewingGeo, wingMat);
+      rightForewing.castShadow = true;
+      rightShoulder.add(rightForewing);
+
+      const rightTip = new THREE.Group();
+      rightTip.position.set(3.2, 0, 0);
+      rightShoulder.add(rightTip);
+
+      const rightTipGeo = new THREE.BoxGeometry(3.0, 0.08, 1.1);
+      rightTipGeo.translate(1.5, 0, -0.15);
+      const rightTipMesh = new THREE.Mesh(rightTipGeo, wingMat);
+      rightTipMesh.castShadow = true;
+      rightTip.add(rightTipMesh);
+
+      // Start Positions
+      STATE.position.set(0, getTerrainHeight(0, 0) + 1.2, 0);
+      bird.position.copy(STATE.position);
+
+      // --- Handle Keyboard Events ---
+      window.addEventListener("keydown", (e) => {
+        keys[e.code] = true;
+      });
+      window.addEventListener("keyup", (e) => {
+        keys[e.code] = false;
+      });
+
+      window.addEventListener("resize", () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      // --- Animation & Physics Loop ---
+      const clock = new THREE.Clock();
+
+      function update(dt) {
+        if (dt > 0.1) dt = 0.1; // Cap time step to avoid physics issues when tabbing out
+
+        const terrainY = getTerrainHeight(STATE.position.x, STATE.position.z);
+
+        if (STATE.isGrounded) {
+          // Grounded logic
+          STATE.speed = 0;
+          STATE.position.y = terrainY + 0.9; // Resting height
+          STATE.rotation.x = 0.05; // Slightly upright stance
+          STATE.rotation.z = 0;
+
+          // Rest wings smoothly
+          leftShoulder.rotation.z = Math.PI / 10;
+          leftTip.rotation.z = Math.PI / 8;
+          rightShoulder.rotation.z = -Math.PI / 10;
+          rightTip.rotation.z = -Math.PI / 8;
+          tail.rotation.x = Math.PI / 12;
+
+          // Takeoff transition
+          if (keys["Space"]) {
+            STATE.isGrounded = false;
+            STATE.speed = 15;
+            STATE.velocity.set(0, 10, 15);
+            STATE.position.y += 1.5;
+          }
+        } else {
+          // --- Flying Physics ---
+
+          // Pitch controls (W / S)
+          if (keys["KeyS"] || keys["ArrowDown"]) {
+            STATE.targetPitch = 0.8;
+          } else if (keys["KeyW"] || keys["ArrowUp"]) {
+            STATE.targetPitch = -0.8;
+          } else {
+            STATE.targetPitch = 0;
+          }
+
+          // Roll / Yaw Controls (A / D)
+          if (keys["KeyD"] || keys["ArrowLeft"]) {
+            STATE.targetRoll = 0.9;
+          } else if (keys["KeyA"] || keys["ArrowRight"]) {
+            STATE.targetRoll = -0.9;
+          } else {
+            STATE.targetRoll = 0;
+          }
+
+          // Interpolate rotations smoothly for flight realism
+          STATE.rotation.x = THREE.MathUtils.lerp(
+            STATE.rotation.x,
+            STATE.targetPitch,
+            dt * PHYSICS.pitchRate,
+          );
+          STATE.rotation.z = THREE.MathUtils.lerp(
+            STATE.rotation.z,
+            STATE.targetRoll,
+            dt * PHYSICS.rollRate,
+          );
+
+          // Yaw integration linked to roll value (lean to steer)
+          STATE.rotation.y += -STATE.rotation.z * dt * 1.5;
+
+          // Extract directional vectors
+          const forwardVec = new THREE.Vector3(0, 0, 1).applyEuler(
+            STATE.rotation,
+          );
+          const upVec = new THREE.Vector3(0, 1, 0).applyEuler(STATE.rotation);
+
+          // Speed calculation
+          if (keys["Space"]) {
+            // Flapping increases forward & upward speed
+            STATE.speed = THREE.MathUtils.lerp(
+              STATE.speed,
+              PHYSICS.maxSpeed,
+              dt * 1.5,
+            );
+            STATE.velocity.addScaledVector(forwardVec, STATE.speed * dt);
+            STATE.velocity.addScaledVector(upVec, PHYSICS.flapForce * dt);
+
+            // Procedural flap rhythm
+            STATE.wingFlapTime += dt * 15;
+          } else if (keys["ShiftLeft"] || keys["ShiftRight"]) {
+            // Glide braking
+            STATE.speed = THREE.MathUtils.lerp(
+              STATE.speed,
+              PHYSICS.glideSpeed * 0.4,
+              dt * 2.5,
+            );
+            STATE.wingFlapTime += dt * 1; // Subtle movement
+          } else {
+            // Glide mode
+            STATE.speed = THREE.MathUtils.lerp(
+              STATE.speed,
+              PHYSICS.glideSpeed,
+              dt * 0.5,
+            );
+            STATE.wingFlapTime += dt * 1.8; // Idle gliding oscillations
+          }
+
+          // Dynamic flight physics forces
+          // Base forward movement from current velocity
+          STATE.velocity.addScaledVector(forwardVec, STATE.speed * dt);
+
+          // Lift opposes gravity based on speed
+          const currentLift = STATE.speed * PHYSICS.liftCoefficient;
+          const gravityEff = PHYSICS.gravity - currentLift;
+          STATE.velocity.y -= gravityEff * dt;
+
+          // Limit speed
+          STATE.velocity.clampLength(0, PHYSICS.maxSpeed);
+
+          // Air resistance / dampening
+          STATE.velocity.multiplyScalar(PHYSICS.drag);
+
+          // Apply velocity vector to actual coordinates
+          STATE.position.addScaledVector(STATE.velocity, dt);
+
+          // --- Visual Wing Animations based on state ---
+          if (keys["Space"]) {
+            // Energetic flapping
+            const flap = Math.sin(STATE.wingFlapTime);
+            leftShoulder.rotation.z = flap * 0.8 + 0.2;
+            leftTip.rotation.z = flap * 0.4 + 0.2;
+
+            rightShoulder.rotation.z = -(flap * 0.8) - 0.2;
+            rightTip.rotation.z = -(flap * 0.4) - 0.2;
+
+            tail.rotation.x = flap * 0.15 - 0.1;
+          } else {
+            // Gliding - steady wings with slight aerodynamic response
+            const glideOsc = Math.sin(STATE.wingFlapTime) * 0.05;
+            leftShoulder.rotation.z = 0.1 + glideOsc - STATE.rotation.z * 0.3;
+            leftTip.rotation.z = 0.05;
+
+            rightShoulder.rotation.z = -0.1 - glideOsc + STATE.rotation.z * 0.3;
+            rightTip.rotation.z = -0.05;
+
+            tail.rotation.x = -STATE.rotation.x * 0.5;
+          }
+
+          // Edge boundaries handling
+          const boundary = WORLD_SIZE / 2 - 50;
+          STATE.position.x = THREE.MathUtils.clamp(
+            STATE.position.x,
+            -boundary,
+            boundary,
+          );
+          STATE.position.z = THREE.MathUtils.clamp(
+            STATE.position.z,
+            -boundary,
+            boundary,
+          );
+
+          // --- Ground Intersections & Landing Physics ---
+          if (STATE.position.y <= terrainY + 0.9) {
+            const landingSpeed = STATE.velocity.length();
+            const gentleAngle =
+              STATE.rotation.x > -0.3 && STATE.rotation.x < 0.3;
+
+            // If approaching gently and slowly, land. Otherwise bounce off.
+            if (landingSpeed < 20 && gentleAngle) {
+              STATE.isGrounded = true;
+              STATE.velocity.set(0, 0, 0);
+              STATE.position.y = terrainY + 0.9;
+            } else {
+              // Crash bounce response
+              STATE.position.y = terrainY + 1.2;
+              STATE.velocity.y = Math.abs(STATE.velocity.y) * 0.4; // Bounce up
+              STATE.velocity.multiplyScalar(0.5); // Lose speed
+            }
+          }
+        }
+
+        // Sync visual bird object with local simulated coordinates
+        bird.position.copy(STATE.position);
+        bird.rotation.copy(STATE.rotation);
+
+        // Keep directional light relative to bird position to maintain dynamic shadow coverage
+        sunLight.position.set(
+          STATE.position.x + 150,
+          STATE.position.y + 400,
+          STATE.position.z + 100,
+        );
+        sunLight.target = bird;
+      }
+
+      function updateCamera() {
+        // Smoothly track bird position
+        const relativeCameraOffset = new THREE.Vector3(0, 5, -18);
+        const cameraOffset = relativeCameraOffset.applyMatrix4(
+          bird.matrixWorld,
+        );
+
+        // Interpolate position
+        camera.position.lerp(cameraOffset, 0.12);
+
+        // Target positioning
+        const lookAtTarget = new THREE.Vector3().copy(bird.position);
+        // Look slightly ahead based on flight heading
+        const forward = new THREE.Vector3(0, 0, 4).applyEuler(STATE.rotation);
+        lookAtTarget.add(forward);
+
+        camera.lookAt(lookAtTarget);
+      }
+
+      function updateUI() {
+        document.getElementById("state-display").innerText = STATE.isGrounded
+          ? "Status: Grounded"
+          : "Status: Airborne";
+        document.getElementById("speed-display").innerText =
+          `Speed: ${Math.round(STATE.speed * 3.6)} km/h`;
+
+        const altitude = Math.max(
+          0,
+          STATE.position.y -
+            getTerrainHeight(STATE.position.x, STATE.position.z),
+        );
+        document.getElementById("alt-display").innerText =
+          `Altitude: ${Math.round(altitude)} m`;
+      }
+
+      // --- Main Frame Tick ---
+      function animate() {
+        requestAnimationFrame(animate);
+
+        const dt = clock.getDelta();
+        update(dt);
+        updateCamera();
+        updateUI();
+
+        renderer.render(scene, camera);
+      }
+
+      // Start Loop
+      animate();
+    </script>
+  </body>
+</html>
